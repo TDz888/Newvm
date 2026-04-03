@@ -1,0 +1,115 @@
+name: NEURAL MASTER SYSTEM
+    
+on:
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: 'Session Duration'
+        required: true
+        default: '2h'
+        type: choice
+        options:
+          - '30m'
+          - '1h'
+          - '2h'
+          - '4h'
+          - '6h'
+      target_os:
+        description: 'Target OS'
+        required: true
+        default: 'windows'
+        type: choice
+        options:
+          - 'windows'
+          - 'ubuntu22'
+          - 'ubuntu24'
+          - 'debian'
+          - 'centos'
+          - 'almalinux'
+          - 'all'
+      performance_mode:
+        description: 'Performance Mode'
+        required: false
+        default: 'balanced'
+        type: choice
+        options:
+          - 'balanced'
+          - 'performance'
+          - 'quantum'
+
+env:
+  TAILSCALE_AUTH_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
+
+jobs:
+  windows_vm:
+    runs-on: windows-latest
+    if: github.event.inputs.target_os == 'windows' || github.event.inputs.target_os == 'all'
+    timeout-minutes: 360
+    steps:
+      - name: Enable RDP
+        run: |
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0 -Force
+          netsh advfirewall firewall add rule name="RDP" dir=in action=allow protocol=TCP localport=3389
+      - name: Create User
+        run: |
+          $user = "neural_" + (Get-Random -Min 1000 -Max 9999)
+          $pass = -join (((65..90) + (97..122) + (48..57)) | Get-Random -Count 16 | ForEach-Object {[char]$_})
+          net user $user $pass /add
+          net localgroup Administrators $user /add
+          echo "USERNAME=$user" >> $env:GITHUB_ENV
+          echo "PASSWORD=$pass" >> $env:GITHUB_ENV
+      - name: Get IP
+        run: |
+          $ip = (Invoke-WebRequest -Uri https://api.ipify.org).Content
+          echo "PUBLIC_IP=$ip" >> $env:GITHUB_ENV
+      - name: Install Tailscale
+        if: env.TAILSCALE_AUTH_KEY != ''
+        run: |
+          Invoke-WebRequest -Uri "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi" -OutFile tailscale.msi
+          msiexec /i tailscale.msi /quiet
+          & 'C:\Program Files\Tailscale\tailscale.exe' up --authkey=$env:TAILSCALE_AUTH_KEY
+      - name: Keep Alive
+        run: |
+          $duration = 120
+          $end = (Get-Date).AddMinutes($duration)
+          while ((Get-Date) -lt $end) {
+            Write-Host "VM Active - Time remaining: $(($end - (Get-Date)).ToString())"
+            Start-Sleep -Seconds 60
+          }
+  
+  ubuntu_vm:
+    runs-on: ubuntu-22.04
+    if: github.event.inputs.target_os == 'ubuntu22' || github.event.inputs.target_os == 'all'
+    timeout-minutes: 360
+    steps:
+      - name: Install SSH
+        run: |
+          sudo apt update
+          sudo apt install -y openssh-server
+          sudo systemctl enable ssh
+          sudo systemctl start ssh
+      - name: Create User
+        run: |
+          USER="ub_$((RANDOM % 9000 + 1000))"
+          PASS=$(openssl rand -base64 16)
+          sudo useradd -m -s /bin/bash "$USER"
+          echo "$USER:$PASS" | sudo chpasswd
+          echo "USERNAME=$USER" >> $GITHUB_ENV
+          echo "PASSWORD=$PASS" >> $GITHUB_ENV
+      - name: Get IP
+        run: |
+          IP=$(curl -s https://api.ipify.org)
+          echo "PUBLIC_IP=$IP" >> $GITHUB_ENV
+      - name: Install Tailscale
+        if: env.TAILSCALE_AUTH_KEY != ''
+        run: |
+          curl -fsSL https://tailscale.com/install.sh | sh
+          sudo tailscale up --auth-key="$TAILSCALE_AUTH_KEY"
+      - name: Keep Alive
+        run: |
+          DUR=120
+          END=$(($(date +%s) + DUR * 60))
+          while [ $(date +%s) -lt $END ]; do
+            echo "VM Active - Time remaining: $((($END - $(date +%s)) / 60)) minutes"
+            sleep 60
+          done
